@@ -64,8 +64,31 @@ Dos cosas que suelen fallar:
   `null`; omitir la clave da `422`.
 - **`credential_type` no se puede cambiar nunca más**, ni en una revisión.
 
-La respuesta es `201` con el esquema en `registration_status: "pending"`. Todos los
-campos del request y de la respuesta están en la
+La respuesta es `201 Created` con el esquema en `registration_status: "pending"`:
+
+```json
+{
+  "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+  "schema_id": "licencia_de_conducir",
+  "credential_type": "DrivingLicence",
+  "name": "Licencia de Conducir",
+  "claims": [
+    {"key": "full_name", "type": "string", "required": true, "disclosable": true, "label": "Nombre"},
+    {"key": "licence_number", "type": "string", "required": true, "disclosable": true, "label": "N° de licencia"},
+    {"key": "categoria", "type": "string", "required": false, "disclosable": true, "label": "Categoría"}
+  ],
+  "validity_period": "10y",
+  "kind": "credential",
+  "format": "vc+sd-jwt",
+  "registration_status": "pending",
+  "registration_error": null,
+  "doc_type": null,
+  "namespace": null
+}
+```
+
+Guardá el `schema_id` (lo usás al emitir) y el `id` (el UUID de la versión, que solo
+sirve para borrar). Todos los campos del request y de la respuesta están en la
 [referencia de API](/api/create-schema/).
 
 <Details title="Campos del request y errores frecuentes">
@@ -112,6 +135,32 @@ Mientras esté en `pending`, cualquier oferta con ese esquema devuelve
 curl -s "$BASE_URL/api/v1/issuer/schemas" \
   -H "Authorization: Bearer $SOVRA_API_KEY" \
   | jq '.schemas[] | {schema_id, version, registration_status}'
+```
+
+Sin el filtro de `jq`, la respuesta es `200 OK` con **una entrada por versión**, de la
+más vieja a la más nueva. Acá sí vienen `version` y `layout`:
+
+```json
+{
+  "schemas": [
+    {
+      "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+      "schema_id": "licencia_de_conducir",
+      "credential_type": "DrivingLicence",
+      "name": "Licencia de Conducir",
+      "claims": [{"key": "full_name", "type": "string", "required": true, "disclosable": true}],
+      "validity_period": "10y",
+      "version": 1,
+      "kind": "credential",
+      "format": "vc+sd-jwt",
+      "registration_status": "registered",
+      "registration_error": null,
+      "doc_type": null,
+      "namespace": null,
+      "layout": null
+    }
+  ]
+}
 ```
 
 ## Los claims
@@ -187,7 +236,9 @@ curl -s -X PUT "$BASE_URL/api/v1/issuer/schemas/licencia_de_conducir/design" \
 ```
 
 Cada texto de la tarjeta es un literal (`text`) o un campo del esquema (`path`, como
-`["$.full_name"]`), nunca los dos. Leer y borrar el diseño se hace desde el dashboard.
+`["$.full_name"]`), nunca los dos. Para leerlo o borrarlo están
+[`GET`](/api/get-schema-design/) y [`DELETE`](/api/delete-schema-design/) sobre la misma
+ruta, además del dashboard.
 
 <Details title="El body del diseño, la respuesta y sus errores">
 
@@ -210,6 +261,26 @@ que es lo que lee la wallet.
 `id`, el `credential_schema_id` (el UUID de la versión del esquema, no el `schema_id`),
 lo que mandaste normalizado (cada mapping con todos sus campos, en `null` donde no hay
 valor) y un `version` que sube en cada actualización.
+
+```json
+{
+  "id": "6d1c0e3a-9b2f-4f57-8e41-0a7c2b9d5e13",
+  "credential_schema_id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+  "name": "Licencia de Conducir",
+  "description": "La licencia que lleva el ciudadano",
+  "display": {
+    "title": {"text": "Licencia de Conducir", "path": null, "schema": null, "fallback": null, "label": null},
+    "subtitle": {"text": null, "path": ["$.full_name"], "schema": null, "fallback": "Titular", "label": null},
+    "description": null,
+    "properties": [
+      {"text": null, "path": ["$.licence_number"], "schema": null, "fallback": null, "label": "N° de licencia"}
+    ]
+  },
+  "styles": {"thumbnail": null, "hero": null, "background": {"color": "#112233"}, "text": {"color": "#ffffff"}},
+  "back": null,
+  "version": 1
+}
+```
 
 **Errores:** `404 schema_not_found` si no hay esquema con ese `schema_id`, y
 `422 validation_error` casi siempre por un mapping con `text` y `path` a la vez (o

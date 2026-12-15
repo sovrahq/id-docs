@@ -212,6 +212,28 @@ Lo que más vas a mirar: `status` (`pending`, `completed`, `failed` o `expired`,
 con los datos si quedó `completed`, y `error` si quedó `failed`. La lista completa de
 campos está en [Obtener una verificación](/api/get-verification/).
 
+Una sesión `completed` responde `200 OK` así:
+
+```json
+{
+  "session_id": "e2d16450-42e8-46a9-ae92-d72af51a7435",
+  "status": "completed",
+  "dcql_query": { "credentials": [ { "id": "training_v2", "format": "vc+sd-jwt", "claims": [ { "path": ["email"] } ] } ] },
+  "authorization_request_uri": null,
+  "authorization_request_uri_ref": null,
+  "holder_did": "did:sovra:0x90833e201da2dd3c146619217f18a85bbd12f274",
+  "presentation_data": {
+    "credentials": [
+      { "id": "training_v2", "format": "vc+sd-jwt", "claims": { "email": "ada@example.com" } }
+    ]
+  },
+  "error": null,
+  "expires_at": "2026-08-26T04:57:31Z",
+  "completed_at": "2026-08-26T04:47:31Z",
+  "inserted_at": "2026-08-26T04:47:31Z"
+}
+```
+
 <Details title="Listar sesiones y detalles de la consulta">
 
 Un `{id}` que no es un UUID devuelve `400`; uno inexistente o de otro workspace,
@@ -229,6 +251,12 @@ curl -s "$BASE_URL/api/v1/verifier/verifications?status=completed&limit=50&offse
   ignora y se devuelven todas.
 - `limit`: se acota a 1–200; por defecto, 50. Un valor no entero se ignora.
 - `offset`: 0 o más; un negativo cuenta como 0.
+
+Responde `200 OK` con las sesiones (cada una con la forma de arriba) y la paginación:
+
+```json
+{ "sessions": [ { "session_id": "e2d16450-…", "status": "completed", "…": "…" } ], "limit": 50, "offset": 0 }
+```
 
 Ordena de más nuevo a más viejo. Ojo: `limit` y `offset` en la respuesta devuelven lo
 que mandaste **antes de acotarlo** (si pediste `limit=5000`, leés `5000` y recibís

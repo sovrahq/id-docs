@@ -225,6 +225,39 @@ curl -s "$BASE_URL/api/v1/issuer/schemas" \
   | jq '.schemas[] | select(.format == "mso_mdoc") | {schema_id, version, doc_type, registration_status}'
 ```
 
+Cada entrada de `schemas` trae el esquema completo. En un mDoc, mirá `doc_type`,
+`namespace` y `registration_status`:
+
+```json
+{
+  "schemas": [
+    {
+      "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+      "schema_id": "licencia-de-conducir",
+      "credential_type": "DrivingLicence",
+      "name": "Licencia de Conducir",
+      "claims": [
+        {"key": "family_name", "type": "string", "required": true, "disclosable": false},
+        {"key": "age_over_18", "type": "boolean", "required": false, "disclosable": true}
+      ],
+      "validity_period": "10y",
+      "version": 1,
+      "kind": "credential",
+      "format": "mso_mdoc",
+      "registration_status": "registered",
+      "registration_error": null,
+      "doc_type": "io.sovra.cda79e1ee5612c230a6faf68236e3679b0579bae.licencia-de-conducir.1",
+      "namespace": "org.iso.18013.5.1",
+      "layout": null
+    }
+  ]
+}
+```
+
+La creación (`POST`) responde `201` con ese mismo objeto, sin `version` ni `layout`, en
+`registration_status: "pending"` y con `doc_type` en `null` hasta que el workspace esté
+aprovisionado.
+
 Ese listado es **el único lugar donde aparece el `doc_type` generado**. Anotalo junto
 con el `namespace`: el verificador los va a necesitar.
 

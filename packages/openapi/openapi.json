@@ -3,7 +3,7 @@
   "info": {
     "title": "Sovra ID API",
     "version": "v1",
-    "description": "API servidor-a-servidor de Sovra ID. Las zonas `issuer` y `verifier` se autentican con una API key de workspace (`Authorization: Bearer sovra_sk_...`).\n\nEsta referencia se generó a partir de las colecciones de Postman del repositorio `sovrahq/id-docs`. La especificación completa se publica en `GET {baseUrl}/openapi/api`."
+    "description": "API servidor-a-servidor de Sovra ID. Las zonas `issuer` y `verifier` se autentican con una API key de workspace (`Authorization: Bearer sovra_sk_...`).\n\n**Errores.** Los errores de un endpoint comparten el sobre `{\"error\": \"<código>\", \"details\": …}`: `error` es un código estable y `details` es opcional. Los errores del framework, que se producen antes de que el endpoint corra, usan otro: `{\"errors\": {\"detail\": \"Bad Request\"}}` (`400` cuerpo JSON malformado, `404` ruta inexistente, `406` `Accept` incompatible, `413` cuerpo de más de 8 MB, `500` error no manejado). Cualquier endpoint con API key puede responder además `401 invalid_api_key`, `403 workspace_inactive` y `403 organization_inactive`. Un recurso de otro workspace responde `404`, nunca `403`.\n\n**Resultados asincrónicos.** Emitir un documento, cambiar el estado de una credencial, crear una oferta y crear una verificación devuelven antes de que su desenlace sea definitivo: el resultado llega por webhook.\n\nLos requests de esta referencia salen de las colecciones de Postman del repositorio `sovrahq/id-docs`. La especificación en vivo se publica en `GET {baseUrl}/openapi/api`."
   },
   "servers": [
     {
@@ -47,13 +47,214 @@
       "post": {
         "operationId": "createCredentialOffer",
         "summary": "Crear oferta de credencial",
-        "description": "Crea una oferta OID4VCI pre-autorizada.\n\n`schema_id` es el slug del esquema (no su UUID); se usa siempre su última versión. `claims` se preasocian a la oferta y se copian en la credencial cuando el holder la canjea.\n\nLa respuesta trae `credential_id` (identificador estable de todo el ciclo de vida), `offer_uri` (para el QR), `expires_at` (24 h) y `credential` (vista previa **sin firmar**).\n\nEl SD-JWT firmado llega después, en el webhook `credential.issued`.\n\nRate limit: 120 req/min por API key.",
+        "description": "Crea una oferta OID4VCI pre-autorizada.\n\n`schema_id` es el slug del esquema (no su UUID); se usa siempre su última versión. `claims` se preasocian a la oferta y se copian en la credencial cuando el holder la canjea.\n\nLa respuesta trae `credential_id` (identificador estable de todo el ciclo de vida), `offer_uri` (para el QR), `expires_at` (24 h) y `credential` (vista previa **sin firmar**).\n\nEl SD-JWT firmado llega después, en el webhook `credential.issued`.\n\nRate limit: 120 req/min por IP de origen.",
         "tags": [
           "Credenciales"
         ],
         "responses": {
-          "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+          "201": {
+            "description": "La oferta. El holder tiene **24 horas** para canjearla; cuando lo hace llega el webhook `credential.issued` con la credencial firmada, que se entrega una sola vez y Sovra no guarda.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialOffer"
+                },
+                "example": {
+                  "credential_id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+                  "offer_uri": "openid-credential-offer://?credential_offer=%7B%22credential_issuer%22...",
+                  "pre_authorized_code": "a3f1…",
+                  "expires_at": "2026-08-27T04:41:32Z",
+                  "credential": {
+                    "iss": "https://api.sovra.io/did:sovra:0xcda79e1ee5612c230a6faf68236e3679b0579bae",
+                    "iat": 1787719292,
+                    "exp": 1819255292,
+                    "vct": "VerifiableCredential",
+                    "full_name": "Ada Lovelace",
+                    "age_over_18": true
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `schema_not_found`: No hay esquema con ese `schema_id` en este workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "schema_not_found": {
+                    "summary": "schema_not_found",
+                    "value": {
+                      "error": "schema_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.\n- `schema_registration_pending`: El tipo de credencial se sigue registrando on-chain. Reintentá en unos segundos.\n- `schema_registration_failed`: El tipo no pudo registrarse: con ese esquema no se puede emitir nada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  },
+                  "schema_registration_pending": {
+                    "summary": "schema_registration_pending",
+                    "value": {
+                      "error": "schema_registration_pending"
+                    }
+                  },
+                  "schema_registration_failed": {
+                    "summary": "schema_registration_failed",
+                    "value": {
+                      "error": "schema_registration_failed"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `invalid_valid_until`: `valid_until` es `null`, está malformado o quedó en el pasado.\n- `wrong_schema_kind`: El esquema es de kind `document`.\n- `document_signer_required`: El esquema declara su propio docType y el workspace no tiene document signer registrado.\n- `missing_claims`: Faltan claims requeridos. `details` lista las claves.\n- `invalid_claim_values`: Un adjunto no es un data URI de PDF válido, o es demasiado grande. `details` lista `\"<key>: <motivo>\"`.\n- `unencodable_claims`: `mso_mdoc`: valores que no se pueden codificar en CBOR (números no enteros, fechas que no son ISO).\n- `bitmap_exhausted`: La lista de estado del workspace está llena.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_valid_until": {
+                    "summary": "invalid_valid_until",
+                    "value": {
+                      "error": "invalid_valid_until"
+                    }
+                  },
+                  "wrong_schema_kind": {
+                    "summary": "wrong_schema_kind",
+                    "value": {
+                      "error": "wrong_schema_kind"
+                    }
+                  },
+                  "document_signer_required": {
+                    "summary": "document_signer_required",
+                    "value": {
+                      "error": "document_signer_required"
+                    }
+                  },
+                  "missing_claims": {
+                    "summary": "missing_claims",
+                    "value": {
+                      "error": "missing_claims",
+                      "details": [
+                        "licence_number"
+                      ]
+                    }
+                  },
+                  "invalid_claim_values": {
+                    "summary": "invalid_claim_values",
+                    "value": {
+                      "error": "invalid_claim_values"
+                    }
+                  },
+                  "unencodable_claims": {
+                    "summary": "unencodable_claims",
+                    "value": {
+                      "error": "unencodable_claims"
+                    }
+                  },
+                  "bitmap_exhausted": {
+                    "summary": "bitmap_exhausted",
+                    "value": {
+                      "error": "bitmap_exhausted"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "- `too_many_requests`: Más de 120 solicitudes por minuto desde la misma IP. No se envía `Retry-After` ni cabeceras `X-RateLimit-*`: esperá y reintentá.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "too_many_requests": {
+                    "summary": "too_many_requests",
+                    "value": {
+                      "error": "too_many_requests"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Faltó `schema_id`, o `claims` no es un objeto.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrameworkError"
+                },
+                "example": {
+                  "errors": {
+                    "detail": "Internal Server Error"
+                  }
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -64,20 +265,23 @@
                 "type": "object",
                 "properties": {
                   "schema_id": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "El slug de un esquema de `kind: credential` en estado `registered`; se usa su última versión."
                   },
                   "claims": {
                     "type": "object",
-                    "properties": {
-                      "full_name": {
-                        "type": "string"
-                      },
-                      "age_over_18": {
-                        "type": "boolean"
-                      }
-                    }
+                    "additionalProperties": true,
+                    "description": "Valores `key` → valor, con todos los claims `required` presentes. En `mso_mdoc` van en estructura plana y tienen que respetar el tipo declarado."
+                  },
+                  "valid_until": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Vencimiento absoluto, a futuro, que pisa el `validity_period` del esquema. Omitilo para usar el del esquema: **`null` se rechaza**."
                   }
-                }
+                },
+                "required": [
+                  "schema_id"
+                ]
               },
               "examples": {
                 "ejemplo1": {
@@ -152,7 +356,75 @@
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "Las credenciales **efectivamente canjeadas**, de la más nueva a la más vieja. Las ofertas sin canjear no aparecen: se consultan por id. Sin paginación.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialList"
+                },
+                "example": {
+                  "credentials": [
+                    {
+                      "id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+                      "holder_did": "did:sovra:0x90833e201da2dd3c146619217f18a85bbd12f274",
+                      "status": "issued",
+                      "pending_status": null,
+                      "status_change_error": null,
+                      "issued_at": "2026-08-26T04:41:32Z",
+                      "expires_at": "2027-08-26T04:41:32Z",
+                      "schema": {
+                        "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+                        "schema_id": "licencia_de_conducir",
+                        "credential_type": "DrivingLicence",
+                        "name": "Licencia de Conducir"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -170,14 +442,118 @@
             "name": "credentialId",
             "in": "path",
             "required": true,
+            "description": "El `credential_id` que devolvió la oferta.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "La credencial. Antes del canje `status` es `pending` (o `expired`, pasada la ventana de 24 h), con `holder_did` e `issued_at` en `null`. El SD-JWT firmado no se devuelve acá.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                },
+                "examples": {
+                  "emitida": {
+                    "summary": "Credencial canjeada",
+                    "value": {
+                      "id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+                      "holder_did": "did:sovra:0x90833e201da2dd3c146619217f18a85bbd12f274",
+                      "status": "issued",
+                      "pending_status": null,
+                      "status_change_error": null,
+                      "issued_at": "2026-08-26T04:41:32Z",
+                      "expires_at": "2027-08-26T04:41:32Z",
+                      "schema": {
+                        "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+                        "schema_id": "licencia_de_conducir",
+                        "credential_type": "DrivingLicence",
+                        "name": "Licencia de Conducir"
+                      }
+                    }
+                  },
+                  "pendiente": {
+                    "summary": "Oferta sin canjear",
+                    "value": {
+                      "id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+                      "holder_did": null,
+                      "status": "pending",
+                      "issued_at": null,
+                      "expires_at": "2026-08-27T04:41:32Z",
+                      "schema": {
+                        "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+                        "credential_type": "DrivingLicence",
+                        "name": "Licencia de Conducir"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `credential_not_found`: Id inexistente, de otro workspace, o que no es un UUID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "credential_not_found": {
+                    "summary": "credential_not_found",
+                    "value": {
+                      "error": "credential_not_found"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -195,14 +571,136 @@
             "name": "credentialId",
             "in": "path",
             "required": true,
+            "description": "El `credential_id` que devolvió la oferta.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
-          "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+          "202": {
+            "description": "Cambio **aceptado**, todavía no aplicado: `status` sigue como estaba y el destino va en `pending_status`. Cuando la transacción confirma llega el webhook `credential.revoked`, `credential.suspended` o `credential.unsuspended`; si no confirma, `credential.status-change-failed`. Hasta entonces los verificadores ven el estado anterior.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialStatusChange"
+                },
+                "example": {
+                  "id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+                  "status": "issued",
+                  "pending_status": "revoked"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `credential_not_found`: Id inexistente, de otro workspace, o que no es un UUID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "credential_not_found": {
+                    "summary": "credential_not_found",
+                    "value": {
+                      "error": "credential_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.\n- `status_change_pending`: Otro cambio de esta credencial no confirmó todavía. Un cambio a la vez.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  },
+                  "status_change_pending": {
+                    "summary": "status_change_pending",
+                    "value": {
+                      "error": "status_change_pending"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `credential_not_yet_issued`: El id es una oferta que el holder no canjeó.\n- `invalid_status_transition`: Cualquier cambio desde `revoked`, suspender una credencial ya suspendida, o reactivar una que no está suspendida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "credential_not_yet_issued": {
+                    "summary": "credential_not_yet_issued",
+                    "value": {
+                      "error": "credential_not_yet_issued"
+                    }
+                  },
+                  "invalid_status_transition": {
+                    "summary": "invalid_status_transition",
+                    "value": {
+                      "error": "invalid_status_transition"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -220,14 +718,136 @@
             "name": "credentialId",
             "in": "path",
             "required": true,
+            "description": "El `credential_id` que devolvió la oferta.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
-          "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+          "202": {
+            "description": "Cambio **aceptado**, todavía no aplicado: `status` sigue como estaba y el destino va en `pending_status`. Cuando la transacción confirma llega el webhook `credential.revoked`, `credential.suspended` o `credential.unsuspended`; si no confirma, `credential.status-change-failed`. Hasta entonces los verificadores ven el estado anterior.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialStatusChange"
+                },
+                "example": {
+                  "id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+                  "status": "issued",
+                  "pending_status": "suspended"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `credential_not_found`: Id inexistente, de otro workspace, o que no es un UUID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "credential_not_found": {
+                    "summary": "credential_not_found",
+                    "value": {
+                      "error": "credential_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.\n- `status_change_pending`: Otro cambio de esta credencial no confirmó todavía. Un cambio a la vez.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  },
+                  "status_change_pending": {
+                    "summary": "status_change_pending",
+                    "value": {
+                      "error": "status_change_pending"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `credential_not_yet_issued`: El id es una oferta que el holder no canjeó.\n- `invalid_status_transition`: Cualquier cambio desde `revoked`, suspender una credencial ya suspendida, o reactivar una que no está suspendida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "credential_not_yet_issued": {
+                    "summary": "credential_not_yet_issued",
+                    "value": {
+                      "error": "credential_not_yet_issued"
+                    }
+                  },
+                  "invalid_status_transition": {
+                    "summary": "invalid_status_transition",
+                    "value": {
+                      "error": "invalid_status_transition"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -245,14 +865,136 @@
             "name": "credentialId",
             "in": "path",
             "required": true,
+            "description": "El `credential_id` que devolvió la oferta.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
-          "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+          "202": {
+            "description": "Cambio **aceptado**, todavía no aplicado: `status` sigue como estaba y el destino va en `pending_status`. Cuando la transacción confirma llega el webhook `credential.revoked`, `credential.suspended` o `credential.unsuspended`; si no confirma, `credential.status-change-failed`. Hasta entonces los verificadores ven el estado anterior.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialStatusChange"
+                },
+                "example": {
+                  "id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+                  "status": "suspended",
+                  "pending_status": "issued"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `credential_not_found`: Id inexistente, de otro workspace, o que no es un UUID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "credential_not_found": {
+                    "summary": "credential_not_found",
+                    "value": {
+                      "error": "credential_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.\n- `status_change_pending`: Otro cambio de esta credencial no confirmó todavía. Un cambio a la vez.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  },
+                  "status_change_pending": {
+                    "summary": "status_change_pending",
+                    "value": {
+                      "error": "status_change_pending"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `credential_not_yet_issued`: El id es una oferta que el holder no canjeó.\n- `invalid_status_transition`: Cualquier cambio desde `revoked`, suspender una credencial ya suspendida, o reactivar una que no está suspendida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "credential_not_yet_issued": {
+                    "summary": "credential_not_yet_issued",
+                    "value": {
+                      "error": "credential_not_yet_issued"
+                    }
+                  },
+                  "invalid_status_transition": {
+                    "summary": "invalid_status_transition",
+                    "value": {
+                      "error": "invalid_status_transition"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -266,8 +1008,178 @@
           "Verificaciones"
         ],
         "responses": {
-          "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+          "201": {
+            "description": "La sesión, que vive **10 minutos**. Mostrá `authorization_request_uri_ref` como QR. El resultado llega por webhook (`presentation.verified` o `presentation.failed`) o consultando la sesión.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationCreated"
+                },
+                "example": {
+                  "session_id": "e2d16450-42e8-46a9-ae92-d72af51a7435",
+                  "authorization_request_uri": "openid4vp://?client_id=verifier%3Abfe85e0d…&response_type=vp_token&…",
+                  "authorization_request_uri_ref": "openid4vp://?client_id=verifier%3Abfe85e0d…&request_uri=https%3A%2F%2Fapi.sovra.io%2Fwallet%2Fverifier%2Frequest%2Fe2d16450…",
+                  "status": "pending",
+                  "expires_at": "2026-08-26T04:57:31Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "- `missing_dcql_query`: No vino `dcql_query`.\n- `invalid_dcql_query`: No es un objeto, o no trae un array `credentials` no vacío.\n- `unsupported_dcql_format`: El `format` de una entrada falta o no está soportado.\n- `mixed_dcql_formats`: SD-JWT y mdoc en la misma consulta. Consultalos por separado.\n- `invalid_mdoc_claim_path`: Un `path` de claim `mso_mdoc` no es `[namespace, element_identifier]`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missing_dcql_query": {
+                    "summary": "missing_dcql_query",
+                    "value": {
+                      "error": "missing_dcql_query"
+                    }
+                  },
+                  "invalid_dcql_query": {
+                    "summary": "invalid_dcql_query",
+                    "value": {
+                      "error": "invalid_dcql_query"
+                    }
+                  },
+                  "unsupported_dcql_format": {
+                    "summary": "unsupported_dcql_format",
+                    "value": {
+                      "error": "unsupported_dcql_format"
+                    }
+                  },
+                  "mixed_dcql_formats": {
+                    "summary": "mixed_dcql_formats",
+                    "value": {
+                      "error": "mixed_dcql_formats"
+                    }
+                  },
+                  "invalid_mdoc_claim_path": {
+                    "summary": "invalid_mdoc_claim_path",
+                    "value": {
+                      "error": "invalid_mdoc_claim_path"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `workspace_not_found`: La API key no resuelve a un workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_found": {
+                    "summary": "workspace_not_found",
+                    "value": {
+                      "error": "workspace_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `validation_error`: La sesión no pudo guardarse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "validation_error": {
+                    "summary": "validation_error",
+                    "value": {
+                      "error": "validation_error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "- `signer_unavailable`: El objeto de la solicitud no pudo firmarse. Reintentá.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "signer_unavailable": {
+                    "summary": "signer_unavailable",
+                    "value": {
+                      "error": "signer_unavailable"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -278,39 +1190,12 @@
                 "type": "object",
                 "properties": {
                   "dcql_query": {
-                    "type": "object",
-                    "properties": {
-                      "credentials": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "format": {
-                              "type": "string"
-                            },
-                            "claims": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "path": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string"
-                                    }
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
+                    "$ref": "#/components/schemas/DcqlQuery"
                   }
-                }
+                },
+                "required": [
+                  "dcql_query"
+                ]
               },
               "examples": {
                 "ejemplo1": {
@@ -602,19 +1487,27 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "description": "Filtro opcional: pending, completed, failed, expired.",
+            "description": "`pending`, `completed`, `failed` o `expired`. Cualquier otro valor se ignora y se devuelven todas.",
             "schema": {
-              "type": "string"
-            },
-            "example": ""
+              "type": "string",
+              "enum": [
+                "pending",
+                "completed",
+                "failed",
+                "expired"
+              ]
+            }
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Default 50, máximo 200.",
+            "description": "Se acota a 1–200. Un valor no entero se ignora.",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "default": 50,
+              "minimum": 1,
+              "maximum": 200
             },
             "example": 50
           },
@@ -622,16 +1515,110 @@
             "name": "offset",
             "in": "query",
             "required": false,
-            "description": "",
+            "description": "Un negativo cuenta como 0.",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "default": 0,
+              "minimum": 0
             },
             "example": 0
           }
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "Las sesiones del workspace, de la más nueva a la más vieja. Es el único listado que pagina.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationList"
+                },
+                "example": {
+                  "sessions": [
+                    {
+                      "session_id": "e2d16450-42e8-46a9-ae92-d72af51a7435",
+                      "status": "completed",
+                      "dcql_query": {
+                        "credentials": [
+                          {
+                            "id": "training_v2",
+                            "format": "vc+sd-jwt",
+                            "claims": [
+                              {
+                                "path": [
+                                  "email"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "authorization_request_uri": null,
+                      "authorization_request_uri_ref": null,
+                      "holder_did": "did:sovra:0x90833e201da2dd3c146619217f18a85bbd12f274",
+                      "presentation_data": {
+                        "credentials": [
+                          {
+                            "id": "training_v2",
+                            "format": "vc+sd-jwt",
+                            "claims": {
+                              "email": "ada@example.com"
+                            }
+                          }
+                        ]
+                      },
+                      "error": null,
+                      "expires_at": "2026-08-26T04:57:31Z",
+                      "completed_at": "2026-08-26T04:47:31Z",
+                      "inserted_at": "2026-08-26T04:47:31Z"
+                    }
+                  ],
+                  "limit": 50,
+                  "offset": 0
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -649,14 +1636,200 @@
             "name": "verificationId",
             "in": "path",
             "required": true,
+            "description": "El `session_id` que devolvió la creación.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "La sesión. `presentation_data` viene solo si `completed`; `error`, solo si `failed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Verification"
+                },
+                "examples": {
+                  "completada": {
+                    "summary": "Sesión completada",
+                    "value": {
+                      "session_id": "e2d16450-42e8-46a9-ae92-d72af51a7435",
+                      "status": "completed",
+                      "dcql_query": {
+                        "credentials": [
+                          {
+                            "id": "training_v2",
+                            "format": "vc+sd-jwt",
+                            "claims": [
+                              {
+                                "path": [
+                                  "email"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "authorization_request_uri": null,
+                      "authorization_request_uri_ref": null,
+                      "holder_did": "did:sovra:0x90833e201da2dd3c146619217f18a85bbd12f274",
+                      "presentation_data": {
+                        "credentials": [
+                          {
+                            "id": "training_v2",
+                            "format": "vc+sd-jwt",
+                            "claims": {
+                              "email": "ada@example.com"
+                            }
+                          }
+                        ]
+                      },
+                      "error": null,
+                      "expires_at": "2026-08-26T04:57:31Z",
+                      "completed_at": "2026-08-26T04:47:31Z",
+                      "inserted_at": "2026-08-26T04:47:31Z"
+                    }
+                  },
+                  "pendiente": {
+                    "summary": "Sesión pendiente",
+                    "value": {
+                      "session_id": "e2d16450-42e8-46a9-ae92-d72af51a7435",
+                      "status": "pending",
+                      "dcql_query": {
+                        "credentials": [
+                          {
+                            "id": "training_v2",
+                            "format": "vc+sd-jwt",
+                            "claims": [
+                              {
+                                "path": [
+                                  "email"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "authorization_request_uri": "openid4vp://?client_id=verifier%3Abfe85e0d…&response_type=vp_token&…",
+                      "authorization_request_uri_ref": "openid4vp://?client_id=verifier%3Abfe85e0d…&request_uri=https%3A%2F%2Fapi.sovra.io%2Fwallet%2Fverifier%2Frequest%2Fe2d16450…",
+                      "holder_did": null,
+                      "presentation_data": null,
+                      "error": null,
+                      "expires_at": "2026-08-26T04:57:31Z",
+                      "completed_at": null,
+                      "inserted_at": "2026-08-26T04:47:31Z"
+                    }
+                  },
+                  "fallida": {
+                    "summary": "Sesión fallida",
+                    "value": {
+                      "session_id": "e2d16450-42e8-46a9-ae92-d72af51a7435",
+                      "status": "failed",
+                      "dcql_query": {
+                        "credentials": [
+                          {
+                            "id": "training_v2",
+                            "format": "vc+sd-jwt",
+                            "claims": [
+                              {
+                                "path": [
+                                  "email"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "authorization_request_uri": null,
+                      "authorization_request_uri_ref": null,
+                      "holder_did": "did:sovra:0x90833e201da2dd3c146619217f18a85bbd12f274",
+                      "presentation_data": null,
+                      "error": "credential_revoked",
+                      "expires_at": "2026-08-26T04:57:31Z",
+                      "completed_at": "2026-08-26T04:47:31Z",
+                      "inserted_at": "2026-08-26T04:47:31Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`{id}` no es un UUID. Es un error del framework, con otro sobre.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrameworkError"
+                },
+                "example": {
+                  "errors": {
+                    "detail": "Bad Request"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `session_not_found`: Id inexistente o de otro workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "session_not_found": {
+                    "summary": "session_not_found",
+                    "value": {
+                      "error": "session_not_found"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -674,6 +1847,7 @@
             "name": "issuerDid",
             "in": "path",
             "required": true,
+            "description": "El DID del emisor (`did:sovra:0x…`).",
             "schema": {
               "type": "string"
             }
@@ -681,7 +1855,75 @@
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "La Bitstring Status List firmada: un VC-JWT (JWS ES256 compacto). Trae `ETag` y `Cache-Control: public, max-age=300`.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Para revalidar con `If-None-Match`."
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`public, max-age=300`."
+              }
+            },
+            "content": {
+              "application/jwt": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJkaWQ6c292cmE6MHhjZGE3…"
+              }
+            }
+          },
+          "304": {
+            "description": "`If-None-Match` coincide con el `ETag` actual. Sin cuerpo."
+          },
+          "404": {
+            "description": "- `issuer_not_found`: No hay workspace con ese DID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "issuer_not_found": {
+                    "summary": "issuer_not_found",
+                    "value": {
+                      "error": "issuer_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "`Accept: application/jwt` a secas. Mandá `*/*` o `application/json`, aunque la respuesta sea un JWT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrameworkError"
+                },
+                "example": {
+                  "errors": {
+                    "detail": "Not Acceptable"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "El bitmap on-chain no pudo leerse, o la lista no pudo firmarse. `error` trae el motivo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "security": []
@@ -700,6 +1942,7 @@
             "name": "issuerDid",
             "in": "path",
             "required": true,
+            "description": "El DID del emisor (`did:sovra:0x…`).",
             "schema": {
               "type": "string"
             }
@@ -707,7 +1950,75 @@
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "La Bitstring Status List firmada: un VC-JWT (JWS ES256 compacto). Trae `ETag` y `Cache-Control: public, max-age=300`.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Para revalidar con `If-None-Match`."
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`public, max-age=300`."
+              }
+            },
+            "content": {
+              "application/jwt": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJkaWQ6c292cmE6MHhjZGE3…"
+              }
+            }
+          },
+          "304": {
+            "description": "`If-None-Match` coincide con el `ETag` actual. Sin cuerpo."
+          },
+          "404": {
+            "description": "- `issuer_not_found`: No hay workspace con ese DID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "issuer_not_found": {
+                    "summary": "issuer_not_found",
+                    "value": {
+                      "error": "issuer_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "`Accept: application/jwt` a secas. Mandá `*/*` o `application/json`, aunque la respuesta sea un JWT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrameworkError"
+                },
+                "example": {
+                  "errors": {
+                    "detail": "Not Acceptable"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "El bitmap on-chain no pudo leerse, o la lista no pudo firmarse. `error` trae el motivo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "security": []
@@ -722,8 +2033,238 @@
           "Documentos firmados"
         ],
         "responses": {
-          "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+          "201": {
+            "description": "El documento, con **`status: \"signed\"` y `tx_hash: null`**. El anclaje corre en segundo plano: el documento pasa después a `anchored` o a `failed` (5 intentos), y cada transición emite `document.status-changed`. Un verificador rechaza un documento que no esté `anchored`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                },
+                "example": {
+                  "id": "63813a91-6986-46bf-9f23-128a6598cd82",
+                  "status": "signed",
+                  "visibility": "private",
+                  "credential": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK3Nk…~",
+                  "claims": {
+                    "date": "20-08-2026",
+                    "idDocument": 1234567,
+                    "content": "Contenido de Prueba",
+                    "isConfidential": false
+                  },
+                  "digest": "1043…",
+                  "tx_hash": null,
+                  "signed_at": "2026-08-21T14:12:34Z",
+                  "anchored_at": null,
+                  "revoked_at": null,
+                  "issuer": {
+                    "did": "did:sovra:0xb516d2…",
+                    "name": "Lotería de San Juan",
+                    "address": "0xb516d2…"
+                  },
+                  "schema": {
+                    "id": "3f2b…",
+                    "schema_id": "document_example",
+                    "credential_type": "Document",
+                    "name": "Document Example",
+                    "version": 1,
+                    "claims": [
+                      {
+                        "key": "date",
+                        "type": "date",
+                        "required": true,
+                        "label": "Fecha"
+                      },
+                      {
+                        "key": "idDocument",
+                        "type": "number",
+                        "required": true,
+                        "label": "N° de documento"
+                      },
+                      {
+                        "key": "content",
+                        "type": "string",
+                        "required": true,
+                        "label": "Contenido"
+                      },
+                      {
+                        "key": "isConfidential",
+                        "type": "boolean",
+                        "required": false,
+                        "label": "Confidencial"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `schema_not_found`: No hay esquema con ese `schema_id` en este workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "schema_not_found": {
+                    "summary": "schema_not_found",
+                    "value": {
+                      "error": "schema_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.\n- `schema_registration_pending`: El tipo de credencial se sigue registrando on-chain. Reintentá en unos segundos.\n- `schema_registration_failed`: El tipo no pudo registrarse: con ese esquema no se puede emitir nada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  },
+                  "schema_registration_pending": {
+                    "summary": "schema_registration_pending",
+                    "value": {
+                      "error": "schema_registration_pending"
+                    }
+                  },
+                  "schema_registration_failed": {
+                    "summary": "schema_registration_failed",
+                    "value": {
+                      "error": "schema_registration_failed"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `wrong_schema_kind`: El esquema es de kind `credential`, no `document`.\n- `missing_claims`: Falta un claim requerido. `details` lista cuáles.\n- `invalid_visibility`: `visibility` no es `public` ni `private`.\n- `invalid_valid_until`: `valid_until` es `null`, está malformado o quedó en el pasado.\n- `validation_error`: El documento no pudo guardarse. `details` nombra el campo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "wrong_schema_kind": {
+                    "summary": "wrong_schema_kind",
+                    "value": {
+                      "error": "wrong_schema_kind"
+                    }
+                  },
+                  "missing_claims": {
+                    "summary": "missing_claims",
+                    "value": {
+                      "error": "missing_claims",
+                      "details": [
+                        "content"
+                      ]
+                    }
+                  },
+                  "invalid_visibility": {
+                    "summary": "invalid_visibility",
+                    "value": {
+                      "error": "invalid_visibility"
+                    }
+                  },
+                  "invalid_valid_until": {
+                    "summary": "invalid_valid_until",
+                    "value": {
+                      "error": "invalid_valid_until"
+                    }
+                  },
+                  "validation_error": {
+                    "summary": "validation_error",
+                    "value": {
+                      "error": "validation_error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Faltó `schema_id`, o `claims` no es un objeto.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrameworkError"
+                },
+                "example": {
+                  "errors": {
+                    "detail": "Internal Server Error"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "- `chain_not_configured`: No hay registro de firmas configurado: se niega a firmar algo que no podría anclar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "chain_not_configured": {
+                    "summary": "chain_not_configured",
+                    "value": {
+                      "error": "chain_not_configured"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -734,20 +2275,31 @@
                 "type": "object",
                 "properties": {
                   "schema_id": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "El `schema_id` de un esquema de `kind: document` (no el UUID). Se usa su última versión."
                   },
                   "claims": {
                     "type": "object",
-                    "properties": {
-                      "claim_key": {
-                        "type": "string"
-                      }
-                    }
+                    "additionalProperties": true,
+                    "description": "Un par `key: valor` por claim. Las claves que el esquema no declara se descartan antes de firmar, y los valores se firman tal como los mandás: `\"42\"` y `42` son documentos distintos."
                   },
                   "visibility": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "private"
+                    ],
+                    "default": "private"
+                  },
+                  "valid_until": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "A futuro. Se firma como `exp` y pisa el `validity_period` del esquema. **`null` se rechaza.**"
                   }
-                }
+                },
+                "required": [
+                  "schema_id"
+                ]
               },
               "examples": {
                 "ejemplo1": {
@@ -774,7 +2326,133 @@
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "Todos los documentos del workspace. Cada entrada tiene la misma forma que la respuesta de emisión. Sin paginación ni filtros: los query params se ignoran.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentList"
+                },
+                "example": {
+                  "documents": [
+                    {
+                      "id": "63813a91-6986-46bf-9f23-128a6598cd82",
+                      "status": "anchored",
+                      "visibility": "private",
+                      "credential": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK3Nk…~",
+                      "claims": {
+                        "date": "20-08-2026",
+                        "idDocument": 1234567,
+                        "content": "Contenido de Prueba",
+                        "isConfidential": false
+                      },
+                      "digest": "1043…",
+                      "tx_hash": "0x9c93c1eec04ae7e4566b4ee394ac518b33c36b0ffd324276289e998eed72f8ca",
+                      "signed_at": "2026-08-21T14:12:34Z",
+                      "anchored_at": "2026-08-21T14:12:43Z",
+                      "revoked_at": null,
+                      "issuer": {
+                        "did": "did:sovra:0xb516d2…",
+                        "name": "Lotería de San Juan",
+                        "address": "0xb516d2…"
+                      },
+                      "schema": {
+                        "id": "3f2b…",
+                        "schema_id": "document_example",
+                        "credential_type": "Document",
+                        "name": "Document Example",
+                        "version": 1,
+                        "claims": [
+                          {
+                            "key": "date",
+                            "type": "date",
+                            "required": true,
+                            "label": "Fecha"
+                          },
+                          {
+                            "key": "idDocument",
+                            "type": "number",
+                            "required": true,
+                            "label": "N° de documento"
+                          },
+                          {
+                            "key": "content",
+                            "type": "string",
+                            "required": true,
+                            "label": "Contenido"
+                          },
+                          {
+                            "key": "isConfidential",
+                            "type": "boolean",
+                            "required": false,
+                            "label": "Confidencial"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -792,14 +2470,138 @@
             "name": "documentId",
             "in": "path",
             "required": true,
+            "description": "El `id` que devolvió la emisión.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "El documento, con `visibility` actualizada. La visibilidad no es parte de la firma: `digest`, `credential` y `tx_hash` no se tocan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                },
+                "example": {
+                  "id": "63813a91-6986-46bf-9f23-128a6598cd82",
+                  "status": "anchored",
+                  "visibility": "public",
+                  "credential": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK3Nk…~",
+                  "claims": {
+                    "date": "20-08-2026",
+                    "idDocument": 1234567,
+                    "content": "Contenido de Prueba",
+                    "isConfidential": false
+                  },
+                  "digest": "1043…",
+                  "tx_hash": "0x9c93c1eec04ae7e4566b4ee394ac518b33c36b0ffd324276289e998eed72f8ca",
+                  "signed_at": "2026-08-21T14:12:34Z",
+                  "anchored_at": "2026-08-21T14:12:43Z",
+                  "revoked_at": null,
+                  "issuer": {
+                    "did": "did:sovra:0xb516d2…",
+                    "name": "Lotería de San Juan",
+                    "address": "0xb516d2…"
+                  },
+                  "schema": {
+                    "id": "3f2b…",
+                    "schema_id": "document_example",
+                    "credential_type": "Document",
+                    "name": "Document Example",
+                    "version": 1,
+                    "claims": [
+                      {
+                        "key": "date",
+                        "type": "date",
+                        "required": true,
+                        "label": "Fecha"
+                      },
+                      {
+                        "key": "idDocument",
+                        "type": "number",
+                        "required": true,
+                        "label": "N° de documento"
+                      },
+                      {
+                        "key": "content",
+                        "type": "string",
+                        "required": true,
+                        "label": "Contenido"
+                      },
+                      {
+                        "key": "isConfidential",
+                        "type": "boolean",
+                        "required": false,
+                        "label": "Confidencial"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `document_not_found`: Id inexistente, malformado, o de otro workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "document_not_found": {
+                    "summary": "document_not_found",
+                    "value": {
+                      "error": "document_not_found"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -817,14 +2619,138 @@
             "name": "documentId",
             "in": "path",
             "required": true,
+            "description": "El `id` que devolvió la emisión.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "El documento, con `visibility` actualizada. La visibilidad no es parte de la firma: `digest`, `credential` y `tx_hash` no se tocan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                },
+                "example": {
+                  "id": "63813a91-6986-46bf-9f23-128a6598cd82",
+                  "status": "anchored",
+                  "visibility": "private",
+                  "credential": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK3Nk…~",
+                  "claims": {
+                    "date": "20-08-2026",
+                    "idDocument": 1234567,
+                    "content": "Contenido de Prueba",
+                    "isConfidential": false
+                  },
+                  "digest": "1043…",
+                  "tx_hash": "0x9c93c1eec04ae7e4566b4ee394ac518b33c36b0ffd324276289e998eed72f8ca",
+                  "signed_at": "2026-08-21T14:12:34Z",
+                  "anchored_at": "2026-08-21T14:12:43Z",
+                  "revoked_at": null,
+                  "issuer": {
+                    "did": "did:sovra:0xb516d2…",
+                    "name": "Lotería de San Juan",
+                    "address": "0xb516d2…"
+                  },
+                  "schema": {
+                    "id": "3f2b…",
+                    "schema_id": "document_example",
+                    "credential_type": "Document",
+                    "name": "Document Example",
+                    "version": 1,
+                    "claims": [
+                      {
+                        "key": "date",
+                        "type": "date",
+                        "required": true,
+                        "label": "Fecha"
+                      },
+                      {
+                        "key": "idDocument",
+                        "type": "number",
+                        "required": true,
+                        "label": "N° de documento"
+                      },
+                      {
+                        "key": "content",
+                        "type": "string",
+                        "required": true,
+                        "label": "Contenido"
+                      },
+                      {
+                        "key": "isConfidential",
+                        "type": "boolean",
+                        "required": false,
+                        "label": "Confidencial"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `document_not_found`: Id inexistente, malformado, o de otro workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "document_not_found": {
+                    "summary": "document_not_found",
+                    "value": {
+                      "error": "document_not_found"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -842,14 +2768,109 @@
             "name": "documentId",
             "in": "path",
             "required": true,
+            "description": "El `id` que devolvió la emisión.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "El documento. No trae `claims` decodificados, `visibility`, `signed_at` ni `revoked_at`: los valores salen del `credential`. Responde `Access-Control-Allow-Origin: *`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDocument"
+                },
+                "example": {
+                  "id": "63813a91-6986-46bf-9f23-128a6598cd82",
+                  "credential": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK3Nk…~",
+                  "issuer": {
+                    "did": "did:sovra:0xb516d2…",
+                    "name": "Lotería de San Juan",
+                    "address": "0xb516d2…"
+                  },
+                  "schema": {
+                    "name": "Document Example",
+                    "claims": [
+                      {
+                        "key": "date",
+                        "type": "date",
+                        "required": true,
+                        "label": "Fecha"
+                      },
+                      {
+                        "key": "idDocument",
+                        "type": "number",
+                        "required": true,
+                        "label": "N° de documento"
+                      },
+                      {
+                        "key": "content",
+                        "type": "string",
+                        "required": true,
+                        "label": "Contenido"
+                      },
+                      {
+                        "key": "isConfidential",
+                        "type": "boolean",
+                        "required": false,
+                        "label": "Confidencial"
+                      }
+                    ]
+                  },
+                  "layout": {
+                    "page": {
+                      "width": 794,
+                      "height": 1123
+                    },
+                    "elements": []
+                  },
+                  "anchor": {
+                    "status": "anchored",
+                    "tx_hash": "0x9c93c1eec04ae7e4566b4ee394ac518b33c36b0ffd324276289e998eed72f8ca",
+                    "anchored_at": "2026-08-21T14:12:43Z"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `authentication_required`: El documento es privado y no hay sesión del dashboard válida. Se devuelve **incluso con una API key**: una integración lee sus documentos por `GET /issuer/documents`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "authentication_required": {
+                    "summary": "authentication_required",
+                    "value": {
+                      "error": "authentication_required"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `document_not_found`: Id inexistente o malformado. No distingue los casos, a propósito.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "document_not_found": {
+                    "summary": "document_not_found",
+                    "value": {
+                      "error": "document_not_found"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": []
@@ -858,14 +2879,156 @@
     "/api/v1/issuer/schemas": {
       "post": {
         "operationId": "createSchema",
-        "summary": "Crear esquema mDoc con namespace propio",
-        "description": "Crea el esquema. **`format`, `doc_type` y `namespace` son inmutables de por vida**: quedan firmados dentro de cada credencial emitida.\n\n`namespace` propio ⇒ no corre la validación del catálogo ISO, de modo que los claims propios (`curp`, `neighborhood`, `organ_donor`, `blood_type`, `allergies`, `emergency_phone`, `second_family_name`, `street`, `exterior_number`, `interior_number`) son admitidos.\n\n`disclosable: false` es lo que el dashboard rotula **always shared**: el claim viaja en toda presentación y el ciudadano no puede retenerlo.\n\n🔴 `validity_period: null` **no** significa «sin vencimiento» en mDoc: ISO hace obligatorio `validUntil` y la emisión recaería en un año por defecto. De ahí `\"4y\"`.\n\nRespuesta `201`. El esquema queda `pending` hasta que su credential type se inscriba on-chain; nada se emite antes.",
+        "summary": "Crear esquema",
+        "description": "Crea la **versión 1** del esquema y encola su registro on-chain. El mismo endpoint sirve para esquemas de credencial SD-JWT (`format: \"vc+sd-jwt\"`, el default), mDoc (`format: \"mso_mdoc\"`) y de documento (`kind: \"document\"`).\n\nLa clave `validity_period` tiene que estar presente, aunque sea en `null`: omitirla es un `422`.",
         "tags": [
           "Esquemas"
         ],
         "responses": {
-          "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+          "201": {
+            "description": "El esquema, versión 1, en `registration_status: \"pending\"`. La respuesta **no trae `version` ni `layout`**. No hay webhook de registro: consultá `GET /issuer/schemas` hasta ver `registered` antes de emitir.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schema"
+                },
+                "example": {
+                  "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+                  "schema_id": "licencia_de_conducir",
+                  "credential_type": "DrivingLicence",
+                  "name": "Licencia de Conducir",
+                  "claims": [
+                    {
+                      "key": "full_name",
+                      "type": "string",
+                      "required": true,
+                      "disclosable": true,
+                      "label": "Nombre"
+                    },
+                    {
+                      "key": "licence_number",
+                      "type": "string",
+                      "required": true,
+                      "disclosable": true
+                    }
+                  ],
+                  "validity_period": "1y",
+                  "kind": "credential",
+                  "format": "vc+sd-jwt",
+                  "registration_status": "pending",
+                  "registration_error": null,
+                  "doc_type": null,
+                  "namespace": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `workspace_not_provisioned`: El DID y las claves del workspace todavía no están listos.\n- `document_signer_required`: Hay `doc_type`, pero el workspace no tiene document signer registrado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_not_provisioned": {
+                    "summary": "workspace_not_provisioned",
+                    "value": {
+                      "error": "workspace_not_provisioned"
+                    }
+                  },
+                  "document_signer_required": {
+                    "summary": "document_signer_required",
+                    "value": {
+                      "error": "document_signer_required"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `validation_error`: Campo faltante o inválido; `details` lo nombra. Omitir la clave `validity_period` cae acá. Un `schema_id` duplicado se reporta sobre `issuer_id` como `has already been taken`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "validation_error": {
+                    "summary": "validation_error",
+                    "value": {
+                      "error": "validation_error",
+                      "details": {
+                        "validity_period": [
+                          "has invalid format"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "- `internal_error`: Falla inesperada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "internal_error": {
+                    "summary": "internal_error",
+                    "value": {
+                      "error": "internal_error"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -876,47 +3039,66 @@
                 "type": "object",
                 "properties": {
                   "schema_id": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Tu identificador estable, único en el workspace. Para `mso_mdoc`, `^[a-z0-9][a-z0-9_-]*$`."
                   },
                   "credential_type": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "El `vct` del SD-JWT y el id del tipo on-chain."
                   },
                   "name": {
-                    "type": "string"
-                  },
-                  "format": {
-                    "type": "string"
-                  },
-                  "namespace": {
-                    "type": "string"
-                  },
-                  "validity_period": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Nombre para mostrar."
                   },
                   "claims": {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "properties": {
-                        "key": {
-                          "type": "string"
-                        },
-                        "label": {
-                          "type": "string"
-                        },
-                        "type": {
-                          "type": "string"
-                        },
-                        "required": {
-                          "type": "boolean"
-                        },
-                        "disclosable": {
-                          "type": "boolean"
-                        }
-                      }
-                    }
+                      "$ref": "#/components/schemas/ClaimDefinition"
+                    },
+                    "description": "Los claims. Un claim `attachment` solo va en `vc+sd-jwt`, es `disclosable` y hay uno por esquema."
+                  },
+                  "validity_period": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[1-9]\\d*(y|m|d)$",
+                    "description": "`1y`, `6m`, `30d`, o `null` para que lo emitido no venza. **La clave tiene que estar:** omitirla es un `422`."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "credential",
+                      "document"
+                    ],
+                    "default": "credential",
+                    "description": "Los de kind `document` alimentan `POST /issuer/documents`."
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "vc+sd-jwt",
+                      "mso_mdoc"
+                    ],
+                    "default": "vc+sd-jwt",
+                    "description": "`mso_mdoc` solo con `kind: credential`. **Inmutable de por vida.**"
+                  },
+                  "doc_type": {
+                    "type": "string",
+                    "description": "Solo `mso_mdoc`, en DNS inverso (p. ej. `org.iso.18013.5.1.mDL`). Exige un document signer registrado. Si lo omitís, se genera."
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "description": "Solo `mso_mdoc`, en DNS inverso: el namespace de los elementos, cuando difiere del docType."
                   }
-                }
+                },
+                "required": [
+                  "schema_id",
+                  "credential_type",
+                  "name",
+                  "claims",
+                  "validity_period"
+                ]
               },
               "examples": {
                 "ejemplo1": {
@@ -1107,20 +3289,2300 @@
       },
       "get": {
         "operationId": "listSchemas",
-        "summary": "Consultar esquemas (leer docType y namespace)",
-        "description": "Devuelve todas las versiones. De aquí se leen las dos cadenas que gobiernan el resto: `doc_type` y `namespace`. **No deben deducirse**: la regla «namespace = docType» rige únicamente cuando el esquema no declara namespace propio.\n\nTambién confirma `registration_status: \"registered\"`, sin el cual la emisión responde `409 schema_registration_pending`.",
+        "summary": "Listar esquemas",
+        "description": "Todos los esquemas del workspace, una entrada por versión. La emisión usa siempre la versión más alta. Es el endpoint que hay que consultar después de crear un esquema, antes de emitir: ahí se ven `registration_status`, `registration_error` y el `doc_type` generado.",
         "tags": [
           "Esquemas"
         ],
         "responses": {
           "200": {
-            "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
+            "description": "Todos los esquemas del workspace, **una entrada por versión**, del más viejo al más nuevo. Es el único lugar donde se ve `registration_status`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchemaList"
+                },
+                "example": {
+                  "schemas": [
+                    {
+                      "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+                      "schema_id": "licencia_de_conducir",
+                      "credential_type": "DrivingLicence",
+                      "name": "Licencia de Conducir",
+                      "claims": [
+                        {
+                          "key": "full_name",
+                          "type": "string",
+                          "required": true,
+                          "disclosable": true,
+                          "label": "Nombre"
+                        },
+                        {
+                          "key": "licence_number",
+                          "type": "string",
+                          "required": true,
+                          "disclosable": true
+                        }
+                      ],
+                      "validity_period": "1y",
+                      "kind": "credential",
+                      "format": "vc+sd-jwt",
+                      "registration_status": "registered",
+                      "registration_error": null,
+                      "doc_type": null,
+                      "namespace": null,
+                      "version": 1,
+                      "layout": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
+      }
+    },
+    "/api/v1/issuer/schemas/{schemaId}": {
+      "put": {
+        "operationId": "updateSchema",
+        "summary": "Revisar esquema (nueva versión)",
+        "description": "Agrega una **versión nueva**. Las anteriores, y todo lo emitido con ellas, quedan como están.\n\n`schema_id`, `credential_type`, `kind`, `format`, `doc_type` y `namespace` no se pueden cambiar: si van en el body, se ignoran. `base_version` es control de concurrencia optimista: si alguien publicó una versión más nueva, la llamada responde `409`.",
+        "parameters": [
+          {
+            "name": "schemaId",
+            "in": "path",
+            "required": true,
+            "description": "Tu `schema_id` de string (el slug), **no** el UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Nombre para mostrar."
+                  },
+                  "claims": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ClaimDefinition"
+                    },
+                    "description": "**La lista completa** de claims nueva, no un parche."
+                  },
+                  "validity_period": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[1-9]\\d*(y|m|d)$",
+                    "description": "`1y`, `6m`, `30d`; `null` si lo emitido no vence."
+                  },
+                  "base_version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "La versión desde la que empezaste a editar. Tiene que seguir siendo la última."
+                  }
+                },
+                "required": [
+                  "name",
+                  "claims",
+                  "validity_period",
+                  "base_version"
+                ]
+              },
+              "example": {
+                "name": "Licencia de Conducir",
+                "base_version": 1,
+                "validity_period": "2y",
+                "claims": [
+                  {
+                    "key": "full_name",
+                    "type": "string",
+                    "required": true,
+                    "disclosable": true,
+                    "label": "Nombre"
+                  },
+                  {
+                    "key": "licence_number",
+                    "type": "string",
+                    "required": true,
+                    "disclosable": true
+                  },
+                  {
+                    "key": "categoria",
+                    "type": "string",
+                    "required": false,
+                    "disclosable": true
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "tags": [
+          "Esquemas"
+        ],
+        "responses": {
+          "201": {
+            "description": "La versión nueva: el mismo objeto que al crear, más `version`. Hereda el diseño, el layout y el estado de registro de la anterior.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schema"
+                },
+                "example": {
+                  "id": "7a4d1f0e-52b9-4c36-8f1a-9d3e6b2c4a71",
+                  "schema_id": "licencia_de_conducir",
+                  "credential_type": "DrivingLicence",
+                  "name": "Licencia de Conducir",
+                  "claims": [
+                    {
+                      "key": "full_name",
+                      "type": "string",
+                      "required": true,
+                      "disclosable": true,
+                      "label": "Nombre"
+                    },
+                    {
+                      "key": "licence_number",
+                      "type": "string",
+                      "required": true,
+                      "disclosable": true
+                    },
+                    {
+                      "key": "categoria",
+                      "type": "string",
+                      "required": false,
+                      "disclosable": true
+                    }
+                  ],
+                  "validity_period": "2y",
+                  "kind": "credential",
+                  "format": "vc+sd-jwt",
+                  "registration_status": "registered",
+                  "registration_error": null,
+                  "doc_type": null,
+                  "namespace": null,
+                  "version": 2
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `schema_not_found`: No hay esquema con ese `schema_id` en este workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "schema_not_found": {
+                    "summary": "schema_not_found",
+                    "value": {
+                      "error": "schema_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `schema_revision_conflict`: Existe una versión más nueva que `base_version`. Volvé a leer y reintentá.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "schema_revision_conflict": {
+                    "summary": "schema_revision_conflict",
+                    "value": {
+                      "error": "schema_revision_conflict"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `validation_error`: Campo inválido. Un `base_version` que no sea un entero ≥ 1 se reporta sobre `base_version`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "validation_error": {
+                    "summary": "validation_error",
+                    "value": {
+                      "error": "validation_error",
+                      "details": {
+                        "base_version": [
+                          "must be a positive integer"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/issuer/schemas/{id}": {
+      "delete": {
+        "operationId": "deleteSchema",
+        "summary": "Borrar esquema",
+        "description": "Borra **todas las versiones** del esquema al que pertenece la fila indicada, de forma atómica. Se rechaza si cualquiera de sus versiones tiene una oferta o una credencial emitida.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "El **UUID** de cualquier fila de versión (el `id` del objeto Schema), no el slug.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "tags": [
+          "Esquemas"
+        ],
+        "responses": {
+          "204": {
+            "description": "Sin cuerpo."
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `schema_not_found`: Id inexistente, de otro workspace, o que no es un UUID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "schema_not_found": {
+                    "summary": "schema_not_found",
+                    "value": {
+                      "error": "schema_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "- `schema_in_use`: Alguna versión tiene ofertas o credenciales emitidas, sea cual sea su estado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "schema_in_use": {
+                    "summary": "schema_in_use",
+                    "value": {
+                      "error": "schema_in_use"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/issuer/schemas/{schemaId}/design": {
+      "put": {
+        "operationId": "putSchemaDesign",
+        "summary": "Crear o reemplazar el diseño",
+        "description": "Define cómo se dibuja la credencial en la wallet. Actúa siempre sobre la última versión del esquema. **No es un parche:** lo que no mandás, no queda.\n\nUn mapping tiene exactamente uno de `text` (un literal) y `path` (`[\"$.<claim_key>\"]`). No aplica a esquemas de kind `document`.",
+        "parameters": [
+          {
+            "name": "schemaId",
+            "in": "path",
+            "required": true,
+            "description": "Tu `schema_id` de string (el slug), **no** el UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Nombre para mostrar."
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "display": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/DesignMapping"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Título de la tarjeta."
+                      },
+                      "subtitle": {
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/DesignMapping"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Subtítulo."
+                      },
+                      "description": {
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/DesignMapping"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Descripción."
+                      },
+                      "properties": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/DesignMapping"
+                        },
+                        "description": "Las filas de datos de la tarjeta."
+                      }
+                    },
+                    "description": "La cara de la tarjeta. Obligatorio al crear."
+                  },
+                  "styles": {
+                    "type": "object",
+                    "properties": {
+                      "thumbnail": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "uri": {
+                            "type": "string"
+                          },
+                          "alt": {
+                            "type": "string"
+                          }
+                        },
+                        "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+                      },
+                      "hero": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "uri": {
+                            "type": "string"
+                          },
+                          "alt": {
+                            "type": "string"
+                          }
+                        },
+                        "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+                      },
+                      "background": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "color": {
+                            "type": "string",
+                            "description": "`#rrggbb`."
+                          }
+                        },
+                        "description": "`{color}`."
+                      },
+                      "text": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "color": {
+                            "type": "string",
+                            "description": "`#rrggbb`."
+                          }
+                        },
+                        "description": "`{color}`."
+                      }
+                    },
+                    "description": "El aspecto. Obligatorio al crear."
+                  },
+                  "back": {
+                    "type": "object",
+                    "properties": {
+                      "display": {
+                        "type": "object",
+                        "properties": {
+                          "title": {
+                            "oneOf": [
+                              {
+                                "$ref": "#/components/schemas/DesignMapping"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Título de la tarjeta."
+                          },
+                          "subtitle": {
+                            "oneOf": [
+                              {
+                                "$ref": "#/components/schemas/DesignMapping"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Subtítulo."
+                          },
+                          "description": {
+                            "oneOf": [
+                              {
+                                "$ref": "#/components/schemas/DesignMapping"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Descripción."
+                          },
+                          "properties": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/DesignMapping"
+                            },
+                            "description": "Las filas de datos de la tarjeta."
+                          }
+                        }
+                      },
+                      "styles": {
+                        "type": "object",
+                        "properties": {
+                          "thumbnail": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "uri": {
+                                "type": "string"
+                              },
+                              "alt": {
+                                "type": "string"
+                              }
+                            },
+                            "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+                          },
+                          "hero": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "uri": {
+                                "type": "string"
+                              },
+                              "alt": {
+                                "type": "string"
+                              }
+                            },
+                            "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+                          },
+                          "background": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "color": {
+                                "type": "string",
+                                "description": "`#rrggbb`."
+                              }
+                            },
+                            "description": "`{color}`."
+                          },
+                          "text": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "color": {
+                                "type": "string",
+                                "description": "`#rrggbb`."
+                              }
+                            },
+                            "description": "`{color}`."
+                          }
+                        }
+                      }
+                    },
+                    "description": "El dorso de la tarjeta, con las mismas reglas."
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              },
+              "example": {
+                "name": "Licencia de Conducir",
+                "description": "La licencia que lleva el ciudadano",
+                "display": {
+                  "title": {
+                    "text": "Licencia de Conducir"
+                  },
+                  "subtitle": {
+                    "path": [
+                      "$.full_name"
+                    ],
+                    "fallback": "Titular"
+                  },
+                  "properties": [
+                    {
+                      "label": "N° de licencia",
+                      "path": [
+                        "$.licence_number"
+                      ]
+                    }
+                  ]
+                },
+                "styles": {
+                  "background": {
+                    "color": "#112233"
+                  },
+                  "text": {
+                    "color": "#ffffff"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Esquemas"
+        ],
+        "responses": {
+          "200": {
+            "description": "El diseño guardado. **Crearlo también responde `200`**, no `201`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Design"
+                },
+                "example": {
+                  "id": "6d1c0e3a-9b2f-4f57-8e41-0a7c2b9d5e13",
+                  "credential_schema_id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+                  "name": "Licencia de Conducir",
+                  "description": "La licencia que lleva el ciudadano",
+                  "display": {
+                    "title": {
+                      "text": "Licencia de Conducir",
+                      "path": null,
+                      "schema": null,
+                      "fallback": null,
+                      "label": null
+                    },
+                    "subtitle": {
+                      "text": null,
+                      "path": [
+                        "$.full_name"
+                      ],
+                      "schema": null,
+                      "fallback": "Titular",
+                      "label": null
+                    },
+                    "description": null,
+                    "properties": [
+                      {
+                        "text": null,
+                        "path": [
+                          "$.licence_number"
+                        ],
+                        "schema": null,
+                        "fallback": null,
+                        "label": "N° de licencia"
+                      }
+                    ]
+                  },
+                  "styles": {
+                    "thumbnail": null,
+                    "hero": null,
+                    "background": {
+                      "color": "#112233"
+                    },
+                    "text": {
+                      "color": "#ffffff"
+                    }
+                  },
+                  "back": null,
+                  "version": 1
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `schema_not_found`: No hay esquema con ese `schema_id` en este workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "schema_not_found": {
+                    "summary": "schema_not_found",
+                    "value": {
+                      "error": "schema_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "- `validation_error`: Un mapping con los dos o con ninguno de `text` y `path`; un `path` que no tenga la forma `$.<claim_key>` o que nombre un claim inexistente; un color mal formado; una imagen de más de 256 KB; `display` o `styles` faltantes al crear.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "validation_error": {
+                    "summary": "validation_error",
+                    "value": {
+                      "error": "validation_error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getSchemaDesign",
+        "summary": "Consultar el diseño",
+        "description": "El diseño asociado a la última versión del esquema.",
+        "parameters": [
+          {
+            "name": "schemaId",
+            "in": "path",
+            "required": true,
+            "description": "Tu `schema_id` de string (el slug), **no** el UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "tags": [
+          "Esquemas"
+        ],
+        "responses": {
+          "200": {
+            "description": "El diseño de la última versión del esquema.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Design"
+                },
+                "example": {
+                  "id": "6d1c0e3a-9b2f-4f57-8e41-0a7c2b9d5e13",
+                  "credential_schema_id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+                  "name": "Licencia de Conducir",
+                  "description": "La licencia que lleva el ciudadano",
+                  "display": {
+                    "title": {
+                      "text": "Licencia de Conducir",
+                      "path": null,
+                      "schema": null,
+                      "fallback": null,
+                      "label": null
+                    },
+                    "subtitle": {
+                      "text": null,
+                      "path": [
+                        "$.full_name"
+                      ],
+                      "schema": null,
+                      "fallback": "Titular",
+                      "label": null
+                    },
+                    "description": null,
+                    "properties": [
+                      {
+                        "text": null,
+                        "path": [
+                          "$.licence_number"
+                        ],
+                        "schema": null,
+                        "fallback": null,
+                        "label": "N° de licencia"
+                      }
+                    ]
+                  },
+                  "styles": {
+                    "thumbnail": null,
+                    "hero": null,
+                    "background": {
+                      "color": "#112233"
+                    },
+                    "text": {
+                      "color": "#ffffff"
+                    }
+                  },
+                  "back": null,
+                  "version": 1
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `not_found`: El esquema no existe o no tiene diseño.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "not_found": {
+                    "summary": "not_found",
+                    "value": {
+                      "error": "not_found"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteSchemaDesign",
+        "summary": "Borrar el diseño",
+        "description": "Borra el diseño del esquema. Las credenciales ya emitidas no cambian.",
+        "parameters": [
+          {
+            "name": "schemaId",
+            "in": "path",
+            "required": true,
+            "description": "Tu `schema_id` de string (el slug), **no** el UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "tags": [
+          "Esquemas"
+        ],
+        "responses": {
+          "204": {
+            "description": "Sin cuerpo."
+          },
+          "401": {
+            "description": "- `invalid_api_key`: Sin cabecera `Authorization`, malformada (el esquema `Bearer` es sensible a mayúsculas), o clave desconocida o revocada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_api_key": {
+                    "summary": "invalid_api_key",
+                    "value": {
+                      "error": "invalid_api_key"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "- `workspace_inactive`: El workspace de la clave está desactivado.\n- `organization_inactive`: La organización del workspace está desactivada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "workspace_inactive": {
+                    "summary": "workspace_inactive",
+                    "value": {
+                      "error": "workspace_inactive"
+                    }
+                  },
+                  "organization_inactive": {
+                    "summary": "organization_inactive",
+                    "value": {
+                      "error": "organization_inactive"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "- `not_found`: El esquema no existe o no tiene diseño.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "not_found": {
+                    "summary": "not_found",
+                    "value": {
+                      "error": "not_found"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{documentId}/page": {
+      "get": {
+        "operationId": "getPublicDocumentPage",
+        "summary": "Obtener documento (página HTML)",
+        "description": "El documento dibujado como una hoja A4 lista para imprimir. Igual que la versión JSON: un documento público solo necesita el id; uno privado exige una sesión del dashboard.",
+        "parameters": [
+          {
+            "name": "documentId",
+            "in": "path",
+            "required": true,
+            "description": "El `id` que devolvió la emisión.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "print",
+            "in": "query",
+            "required": false,
+            "description": "`1` o `true` abre el diálogo de impresión al cargar: de ahí sale el PDF.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "true"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "Documentos firmados"
+        ],
+        "responses": {
+          "200": {
+            "description": "La hoja A4 autocontenida: el layout del emisor, un pie de procedencia y un QR con la credencial completa. Es una representación de los claims, no la fuente de verdad. Se envía con una CSP estricta que prohíbe scripts y embebido.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "El documento es privado y no hay sesión del dashboard válida.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No hay documento con ese id.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": []
       }
     }
   },
   "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Código estable, pensado para que lo lea tu código."
+          },
+          "details": {
+            "description": "Opcional. Según el error es un string, una lista de strings o un objeto campo → mensajes.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "description": "El sobre de error de los endpoints."
+      },
+      "FrameworkError": {
+        "type": "object",
+        "properties": {
+          "errors": {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        },
+        "required": [
+          "errors"
+        ],
+        "description": "El sobre de los errores que se producen antes de que el endpoint corra: cuerpo JSON malformado (`400`), ruta inexistente (`404`), `Accept` incompatible (`406`), cuerpo de más de 8 MB (`413`) o error no manejado (`500`)."
+      },
+      "ClaimDefinition": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "El nombre del claim en la credencial y en los mapas `claims`."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "uri",
+              "integer",
+              "boolean",
+              "number",
+              "date",
+              "datetime",
+              "bytes",
+              "driving_privileges",
+              "attachment"
+            ],
+            "description": "En `vc+sd-jwt` es indicativo, salvo `attachment`; en `mso_mdoc` se exige al codificar."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Si la clave falta al emitir → `missing_claims`."
+          },
+          "disclosable": {
+            "type": "boolean",
+            "description": "SD-JWT: el holder puede retenerlo al presentar. En mDoc, `false` es *always shared*."
+          },
+          "label": {
+            "type": "string",
+            "description": "Etiqueta legible."
+          }
+        },
+        "required": [
+          "key",
+          "type"
+        ],
+        "description": "La definición de un claim de un esquema."
+      },
+      "Schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "El id de **esta fila de versión**. Es el que toma `DELETE /issuer/schemas/{id}`."
+          },
+          "schema_id": {
+            "type": "string",
+            "description": "Tu identificador estable: el que toman la emisión y el diseño."
+          },
+          "credential_type": {
+            "type": "string",
+            "description": "El `vct` del SD-JWT y el id del tipo on-chain."
+          },
+          "name": {
+            "type": "string",
+            "description": "Nombre para mostrar."
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClaimDefinition"
+            },
+            "description": "Las definiciones de claim."
+          },
+          "validity_period": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[1-9]\\d*(y|m|d)$",
+            "description": "`1y`, `6m`, `30d`; `null` si lo emitido no vence."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Arranca en 1. **Ausente en la respuesta de creación.**"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "credential",
+              "document"
+            ],
+            "description": "`credential` o `document`."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "vc+sd-jwt",
+              "mso_mdoc"
+            ],
+            "description": "Inmutable de por vida."
+          },
+          "registration_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "registered",
+              "failed"
+            ],
+            "description": "El registro on-chain del tipo de credencial. **Solo con `registered` se puede emitir.**"
+          },
+          "registration_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Por qué falló el registro."
+          },
+          "doc_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Solo `mso_mdoc`: el docType, generado si no declaraste uno. `null` hasta que el workspace esté aprovisionado."
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Solo `mso_mdoc`: el primer segmento de todo path DCQL de mdoc."
+          },
+          "layout": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "**Solo en el listado:** el layout de la hoja de un esquema `document`, definido en el dashboard."
+          }
+        },
+        "description": "Una versión de un esquema."
+      },
+      "SchemaList": {
+        "type": "object",
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Schema"
+            },
+            "description": "Una entrada **por versión**, de la más vieja a la más nueva."
+          }
+        },
+        "required": [
+          "schemas"
+        ]
+      },
+      "DesignMapping": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Un literal. Exactamente uno de `text` y `path` trae valor."
+          },
+          "path": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Un claim del esquema, como `[\"$.<claim_key>\"]`."
+          },
+          "schema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Tipo del valor, para la wallet."
+          },
+          "fallback": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lo que se muestra si el claim no vino."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Etiqueta de la propiedad."
+          }
+        },
+        "description": "Un mapping. Las respuestas traen todos los campos, con `null` donde no hay valor."
+      },
+      "Design": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id del diseño."
+          },
+          "credential_schema_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "La fila de versión del esquema a la que pertenece."
+          },
+          "name": {
+            "type": "string",
+            "description": "Nombre para mostrar."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DesignMapping"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Título de la tarjeta."
+              },
+              "subtitle": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DesignMapping"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Subtítulo."
+              },
+              "description": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DesignMapping"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Descripción."
+              },
+              "properties": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DesignMapping"
+                },
+                "description": "Las filas de datos de la tarjeta."
+              }
+            },
+            "description": "La cara de la tarjeta."
+          },
+          "styles": {
+            "type": "object",
+            "properties": {
+              "thumbnail": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "uri": {
+                    "type": "string"
+                  },
+                  "alt": {
+                    "type": "string"
+                  }
+                },
+                "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+              },
+              "hero": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "uri": {
+                    "type": "string"
+                  },
+                  "alt": {
+                    "type": "string"
+                  }
+                },
+                "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+              },
+              "background": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "color": {
+                    "type": "string",
+                    "description": "`#rrggbb`."
+                  }
+                },
+                "description": "`{color}`."
+              },
+              "text": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "color": {
+                    "type": "string",
+                    "description": "`#rrggbb`."
+                  }
+                },
+                "description": "`{color}`."
+              }
+            },
+            "description": "El aspecto."
+          },
+          "back": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "display": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/DesignMapping"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Título de la tarjeta."
+                  },
+                  "subtitle": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/DesignMapping"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Subtítulo."
+                  },
+                  "description": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/DesignMapping"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Descripción."
+                  },
+                  "properties": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/DesignMapping"
+                    },
+                    "description": "Las filas de datos de la tarjeta."
+                  }
+                }
+              },
+              "styles": {
+                "type": "object",
+                "properties": {
+                  "thumbnail": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "uri": {
+                        "type": "string"
+                      },
+                      "alt": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+                  },
+                  "hero": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "uri": {
+                        "type": "string"
+                      },
+                      "alt": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "`{uri, alt}`. La imagen pesa hasta 256 KB."
+                  },
+                  "background": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "color": {
+                        "type": "string",
+                        "description": "`#rrggbb`."
+                      }
+                    },
+                    "description": "`{color}`."
+                  },
+                  "text": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "color": {
+                        "type": "string",
+                        "description": "`#rrggbb`."
+                      }
+                    },
+                    "description": "`{color}`."
+                  }
+                }
+              }
+            },
+            "description": "El dorso: su propio `display` y sus propios `styles`."
+          },
+          "version": {
+            "type": "integer",
+            "description": "Se incrementa en cada actualización."
+          }
+        },
+        "description": "Cómo se dibuja la credencial en la wallet."
+      },
+      "CredentialOffer": {
+        "type": "object",
+        "properties": {
+          "credential_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "El id de la credencial para toda su vida. Vuelve en el webhook `credential.issued` y es el que toman `GET /issuer/credentials/{id}` y los cambios de estado."
+          },
+          "offer_uri": {
+            "type": "string",
+            "description": "URI `openid-credential-offer://…` para el QR."
+          },
+          "pre_authorized_code": {
+            "type": "string",
+            "description": "El código de un solo uso que va dentro de `offer_uri`. Del lado servidor solo se guarda su hash."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Cuándo deja de poder canjearse: 24 horas."
+          },
+          "credential": {
+            "type": "object",
+            "description": "Vista previa **sin firmar** del payload: sin holder y sin prueba. Los adjuntos se describen, no se devuelven. La credencial firmada llega en el webhook `credential.issued`."
+          }
+        },
+        "required": [
+          "credential_id",
+          "offer_uri",
+          "pre_authorized_code",
+          "expires_at",
+          "credential"
+        ]
+      },
+      "Credential": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "El `credential_id`."
+          },
+          "holder_did": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` hasta el canje."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "expired",
+              "issued",
+              "suspended",
+              "revoked"
+            ],
+            "description": "`issued`, `suspended` o `revoked`; en una oferta sin canjear, `pending` o `expired`."
+          },
+          "pending_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "issued",
+              "revoked",
+              "suspended",
+              null
+            ],
+            "description": "El destino de un cambio de estado que todavía va camino a la cadena."
+          },
+          "status_change_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Por qué no llegó el último cambio de estado."
+          },
+          "issued_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "`null` hasta el canje."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Vencimiento de la credencial. En una oferta sin canjear, el plazo para retirarla."
+          },
+          "schema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "La fila de versión del esquema."
+              },
+              "schema_id": {
+                "type": "string",
+                "description": "No viene en una oferta sin canjear."
+              },
+              "credential_type": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "description": "El esquema con el que se emitió."
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "description": "Una credencial, canjeada o no. El SD-JWT firmado no se devuelve acá."
+      },
+      "CredentialList": {
+        "type": "object",
+        "properties": {
+          "credentials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credential"
+            },
+            "description": "Las credenciales canjeadas, de la más nueva a la más vieja."
+          }
+        },
+        "required": [
+          "credentials"
+        ]
+      },
+      "CredentialStatusChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "El `credential_id`."
+          },
+          "status": {
+            "type": "string",
+            "description": "El estado actual: no cambia hasta que la transacción confirma."
+          },
+          "pending_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "issued",
+              "revoked",
+              "suspended",
+              null
+            ],
+            "description": "El destino del cambio. `status` pasa a este valor cuando llega el webhook."
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "pending_status"
+        ]
+      },
+      "DcqlQuery": {
+        "type": "object",
+        "properties": {
+          "credentials": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Etiqueta tuya; vuelve sin cambios en el resultado."
+                },
+                "format": {
+                  "type": "string",
+                  "enum": [
+                    "dc+sd-jwt",
+                    "vc+sd-jwt",
+                    "mso_mdoc"
+                  ]
+                },
+                "meta": {
+                  "type": "object",
+                  "description": "Por ejemplo `vct_values` o `doctype_value`."
+                },
+                "claims": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "description": "Sin esta clave se pide la credencial completa."
+                }
+              },
+              "required": [
+                "id",
+                "format"
+              ]
+            }
+          }
+        },
+        "required": [
+          "credentials"
+        ],
+        "description": "La consulta DCQL. Todas las entradas comparten familia de formato (SD-JWT o mdoc)."
+      },
+      "VerificationCreated": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Es el `verification_id` de los webhooks. Guardalo."
+          },
+          "authorization_request_uri": {
+            "type": "string",
+            "description": "URI `openid4vp://…` autocontenida, con la solicitud firmada adentro (por valor)."
+          },
+          "authorization_request_uri_ref": {
+            "type": "string",
+            "description": "URI por referencia. Más corta: el QR queda menos denso. **Usá esta.**"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending"
+            ],
+            "description": "Siempre `pending` al crearse."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Vencimiento: 10 minutos."
+          }
+        },
+        "required": [
+          "session_id",
+          "authorization_request_uri",
+          "authorization_request_uri_ref",
+          "status",
+          "expires_at"
+        ]
+      },
+      "Verification": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Identificador de la sesión."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "completed",
+              "failed",
+              "expired"
+            ],
+            "description": "`expired` lo pone un barrido que corre cada minuto."
+          },
+          "dcql_query": {
+            "$ref": "#/components/schemas/DcqlQuery",
+            "description": "La consulta tal como se mandó."
+          },
+          "authorization_request_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Por valor. `null` una vez que la sesión se resolvió o pasó su `expires_at`."
+          },
+          "authorization_request_uri_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Por referencia. `null` cuando lo está la otra."
+          },
+          "holder_did": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Se conoce recién cuando el holder responde."
+          },
+          "presentation_data": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "credentials": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "El `id` de la entrada del DCQL."
+                    },
+                    "format": {
+                      "type": "string"
+                    },
+                    "claims": {
+                      "type": "object",
+                      "description": "Lo divulgado. En mdoc las claves vienen cualificadas por namespace."
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Solo si `completed`: lo que el holder presentó."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "El código de error; solo si `failed`."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Vencimiento (10 minutos desde la creación)."
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Cuándo terminó."
+          },
+          "inserted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Cuándo se creó."
+          }
+        },
+        "required": [
+          "session_id",
+          "status",
+          "dcql_query",
+          "expires_at",
+          "inserted_at"
+        ],
+        "description": "Una sesión de verificación OID4VP."
+      },
+      "VerificationList": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Verification"
+            },
+            "description": "De la más nueva a la más vieja."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Lo que mandaste, **antes de acotarlo** a 1–200."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Lo que mandaste."
+          }
+        },
+        "required": [
+          "sessions",
+          "limit",
+          "offset"
+        ]
+      },
+      "Document": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id del documento. Coincide con el claim `jti` del `credential`."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "signed",
+              "anchored",
+              "failed",
+              "revoked"
+            ],
+            "description": "`signed` (firmado, sin anclar), `anchored`, `failed` o `revoked`. **Solo `anchored` es entregable.**"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ],
+            "description": "No es parte de la firma."
+          },
+          "credential": {
+            "type": "string",
+            "description": "**El documento en sí:** el SD-JWT sin disclosures (`<jwt>~`). Es lo único que se sostiene solo."
+          },
+          "claims": {
+            "type": "object",
+            "description": "Los claims decodificados, por comodidad."
+          },
+          "digest": {
+            "type": "string",
+            "description": "SHA-256 del signing input: la clave bajo la cual la firma queda anclada."
+          },
+          "tx_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "La transacción del anclaje. `null` hasta que el documento esté `anchored`."
+          },
+          "signed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "anchored_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "`null` hasta que el documento esté `anchored`."
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Ningún endpoint lo setea: la baja se gestiona en el dashboard."
+          },
+          "issuer": {
+            "type": "object",
+            "properties": {
+              "did": {
+                "type": "string",
+                "description": "El DID del emisor. No está firmado: el confiable es el `iss` del `credential`."
+              },
+              "name": {
+                "type": "string",
+                "description": "Nombre del workspace."
+              },
+              "address": {
+                "type": "string",
+                "description": "La dirección `0x…` del emisor."
+              }
+            },
+            "description": "Quién firmó. Contexto para mostrar; no está cubierto por la firma."
+          },
+          "schema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "schema_id": {
+                "type": "string"
+              },
+              "credential_type": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer"
+              },
+              "claims": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ClaimDefinition"
+                }
+              }
+            },
+            "description": "La versión del esquema con la que se firmó."
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "visibility",
+          "credential",
+          "claims",
+          "digest",
+          "signed_at",
+          "issuer",
+          "schema"
+        ],
+        "description": "Un documento firmado, visto por su emisor."
+      },
+      "DocumentList": {
+        "type": "object",
+        "properties": {
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Document"
+            },
+            "description": "Todos los documentos del workspace, en todos los estados, del más nuevo al más viejo."
+          }
+        },
+        "required": [
+          "documents"
+        ]
+      },
+      "PublicDocument": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "credential": {
+            "type": "string",
+            "description": "**Lo único verificable de la respuesta.** El resto es contexto para mostrar, no para confiar."
+          },
+          "issuer": {
+            "type": "object",
+            "properties": {
+              "did": {
+                "type": "string",
+                "description": "El DID del emisor. No está firmado: el confiable es el `iss` del `credential`."
+              },
+              "name": {
+                "type": "string",
+                "description": "Nombre del workspace."
+              },
+              "address": {
+                "type": "string",
+                "description": "La dirección `0x…` del emisor."
+              }
+            },
+            "description": "Quién firmó. Contexto para mostrar; no está cubierto por la firma."
+          },
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "claims": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ClaimDefinition"
+                }
+              }
+            }
+          },
+          "layout": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "La geometría de la hoja, para dibujarla."
+          },
+          "anchor": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "signed",
+                  "anchored",
+                  "failed",
+                  "revoked"
+                ],
+                "description": "`signed` (firmado, sin anclar), `anchored`, `failed` o `revoked`. **Solo `anchored` es entregable.**"
+              },
+              "tx_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "anchored_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            },
+            "description": "Los datos del anclaje."
+          }
+        },
+        "required": [
+          "id",
+          "credential",
+          "issuer",
+          "schema",
+          "anchor"
+        ],
+        "description": "Un documento firmado, visto por quien recibió el enlace."
+      }
+    },
     "securitySchemes": {
       "apiKey": {
         "type": "http",

@@ -147,6 +147,24 @@ curl -s "$BASE_URL/api/v1/issuer/documents" \
   -H "Authorization: Bearer $SOVRA_API_KEY"
 ```
 
+Responde `200 OK`:
+
+```json
+{
+  "documents": [
+    {
+      "id": "63813a91-6986-46bf-9f23-128a6598cd82",
+      "status": "anchored",
+      "visibility": "private",
+      "credential": "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK3Nk…~",
+      "tx_hash": "0x9c93c1eec04ae7e4566b4ee394ac518b33c36b0ffd324276289e998eed72f8ca",
+      "anchored_at": "2026-08-21T14:12:43Z",
+      "…": "…el resto de los campos de la emisión…"
+    }
+  ]
+}
+```
+
 No tiene paginación ni filtros: si necesitás buscar, indexá de tu lado a partir de este listado. Y si ese índice lo pueden consultar terceros, incluí **solo** los documentos `public`: servir un privado por búsqueda anula la decisión del emisor.
 
 <Details title="Límites y lo que no existe">

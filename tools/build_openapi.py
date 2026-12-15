@@ -2,15 +2,24 @@
 
 Uso: python3 -I build_openapi.py <resources_dir> <out.json>
 
-Las colecciones no traen respuestas de ejemplo, así que cada operación queda con
-una respuesta genérica. Los esquemas del cuerpo se infieren del ejemplo.
+Las colecciones traen el request pero no las respuestas. Las respuestas, los
+objetos que devuelve la API y los endpoints que ninguna colección cubre salen de
+`api_responses.py`. Los esquemas del cuerpo del request se infieren del ejemplo.
 """
 import json
 import os
 import re
+import runpy
 import sys
 
 res, out = sys.argv[1], sys.argv[2]
+
+# Con `python3 -I` el directorio del script no está en sys.path: se carga por ruta.
+overlay = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "api_responses.py"))
+SCHEMAS, RESPONSES, OVERRIDES = overlay["SCHEMAS"], overlay["RESPONSES"], overlay["OVERRIDES"]
+PARAMS, EXTRA, PUBLIC = overlay["PARAMS"], overlay["EXTRA"], overlay["PUBLIC"]
+REQUEST_SCHEMAS = overlay["REQUEST_SCHEMAS"]
+UNAUTHORIZED, FORBIDDEN = overlay["UNAUTHORIZED"], overlay["FORBIDDEN"]
 
 TAGS = {
     "issuer": ("Credenciales", "Ciclo de vida de emisión de credenciales, acotado al workspace de la API key."),
@@ -75,6 +84,15 @@ def infer(value):
     return {"type": "object", "properties": {k: infer(v) for k, v in value.items()}}
 
 
+def responses_for(op_id):
+    """Las respuestas de la operación, más 401/403 si lleva API key, ordenadas por código."""
+    responses = dict(RESPONSES[op_id])
+    if op_id not in PUBLIC:
+        responses.setdefault("401", UNAUTHORIZED)
+        responses.setdefault("403", FORBIDDEN)
+    return dict(sorted(responses.items()))
+
+
 def requests(items):
     for it in items:
         if "item" in it:
@@ -126,23 +144,23 @@ for fname in collections:
                 "description": desc,
                 "tags": [TAGS[tag][0]],
                 "parameters": [
-                    {"name": p, "in": "path", "required": True, "schema": {"type": "string"}}
+                    {"name": p, "in": "path", "required": True, **PARAMS[p]}
                     for p in re.findall(r"\{([^}]+)\}", path)
                 ],
-                "responses": {
-                    "200": {
-                        "description": "Respuesta exitosa. La colección de Postman de origen no incluye el cuerpo de la respuesta; ver la guía de referencia."
-                    }
-                },
+                "responses": responses_for(OP_IDS[(method, path)]),
             }
+            op.update(OVERRIDES.get(op["operationId"], {}))
             if isinstance(url, dict):
                 for q in url.get("query") or []:
-                    op["parameters"].append({
+                    param = {
                         "name": q["key"], "in": "query", "required": False,
                         "description": q.get("description") or "",
                         "schema": {"type": "integer" if str(q.get("value", "")).isdigit() else "string"},
-                        "example": int(q["value"]) if str(q.get("value", "")).isdigit() else q.get("value"),
-                    })
+                    }
+                    param.update(PARAMS.get(q["key"], {}))
+                    if q.get("value"):
+                        param["example"] = int(q["value"]) if str(q["value"]).isdigit() else q["value"]
+                    op["parameters"].append(param)
             if not op["parameters"]:
                 del op["parameters"]
             if tag == "status" or (tag == "documents" and "/issuer/" not in path):
@@ -150,13 +168,31 @@ for fname in collections:
             if example is not None:
                 op["requestBody"] = {
                     "required": True,
-                    "content": {"application/json": {"schema": infer(example), "examples": {}}},
+                    "content": {
+                        "application/json": {
+                            "schema": REQUEST_SCHEMAS.get(op["operationId"]) or infer(example),
+                            "examples": {},
+                        }
+                    },
                 }
             paths[path][method] = op
         if example is not None and "requestBody" in op:
             examples = op["requestBody"]["content"]["application/json"]["examples"]
             key = f"ejemplo{len(examples) + 1}"
             examples[key] = {"summary": it["name"], "value": example}
+
+for (method, path), extra in EXTRA.items():
+    op = {k: v for k, v in extra.items() if k != "tag"}
+    op["tags"] = [TAGS[extra["tag"]][0]]
+    op["responses"] = responses_for(op["operationId"])
+    if op["operationId"] in PUBLIC:
+        op["security"] = []
+    paths.setdefault(path, {})[method] = op
+
+documented = {op["operationId"] for item in paths.values() for op in item.values()}
+unused = sorted(set(RESPONSES) - documented)
+if unused:
+    sys.exit(f"api_responses.py tiene respuestas sin operación: {unused}")
 
 spec = {
     "openapi": "3.1.0",
@@ -166,8 +202,18 @@ spec = {
         "description": (
             "API servidor-a-servidor de Sovra ID. Las zonas `issuer` y `verifier` se autentican con una "
             "API key de workspace (`Authorization: Bearer sovra_sk_...`).\n\n"
-            "Esta referencia se generó a partir de las colecciones de Postman del repositorio "
-            "`sovrahq/id-docs`. La especificación completa se publica en `GET {baseUrl}/openapi/api`."
+            "**Errores.** Los errores de un endpoint comparten el sobre `{\"error\": \"<código>\", \"details\": …}`: "
+            "`error` es un código estable y `details` es opcional. Los errores del framework, que se producen "
+            "antes de que el endpoint corra, usan otro: `{\"errors\": {\"detail\": \"Bad Request\"}}` "
+            "(`400` cuerpo JSON malformado, `404` ruta inexistente, `406` `Accept` incompatible, `413` cuerpo de "
+            "más de 8 MB, `500` error no manejado). Cualquier endpoint con API key puede responder además "
+            "`401 invalid_api_key`, `403 workspace_inactive` y `403 organization_inactive`. Un recurso de otro "
+            "workspace responde `404`, nunca `403`.\n\n"
+            "**Resultados asincrónicos.** Emitir un documento, cambiar el estado de una credencial, crear una "
+            "oferta y crear una verificación devuelven antes de que su desenlace sea definitivo: el resultado "
+            "llega por webhook.\n\n"
+            "Los requests de esta referencia salen de las colecciones de Postman del repositorio "
+            "`sovrahq/id-docs`. La especificación en vivo se publica en `GET {baseUrl}/openapi/api`."
         ),
     },
     "servers": [
@@ -178,6 +224,7 @@ spec = {
     "security": [{"apiKey": []}],
     "paths": paths,
     "components": {
+        "schemas": SCHEMAS,
         "securitySchemes": {
             "apiKey": {
                 "type": "http",

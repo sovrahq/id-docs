@@ -46,7 +46,30 @@ curl -s -X POST "$BASE_URL/api/v1/issuer/schemas" \
   }'
 ```
 
-Responde `201 Created` con el esquema en `registration_status: "pending"`.
+Responde `201 Created` con el esquema en `registration_status: "pending"`:
+
+```json
+{
+  "id": "3f2b8c1d-7e4a-4b59-a1c6-2d9e0f5b7a34",
+  "schema_id": "constancia_de_estudios",
+  "credential_type": "EnrollmentCertificate",
+  "name": "Constancia de estudios",
+  "claims": [
+    {"key": "nombre",  "type": "string", "required": true,  "label": "Nombre"},
+    {"key": "carrera", "type": "string", "required": true,  "label": "Carrera"},
+    {"key": "fecha",   "type": "date",   "required": false, "label": "Fecha"}
+  ],
+  "validity_period": null,
+  "kind": "document",
+  "format": "vc+sd-jwt",
+  "registration_status": "pending",
+  "registration_error": null,
+  "doc_type": null,
+  "namespace": null
+}
+```
+
+El `schema_id` es el que mandás al emitir. `version` y `layout` no vienen acá: aparecen en el listado.
 
 </TabItem>
 </Tabs>

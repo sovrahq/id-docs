@@ -40,7 +40,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["api", "v1", "issuer", "credential-offer"]
             },
-            "description": "Crea una oferta OID4VCI pre-autorizada.\n\n`schema_id` es el slug del esquema (no su UUID); se usa siempre su última versión. `claims` se preasocian a la oferta y se copian en la credencial cuando el holder la canjea.\n\nLa respuesta trae `credential_id` (identificador estable de todo el ciclo de vida), `offer_uri` (para el QR), `expires_at` (24 h) y `credential` (vista previa **sin firmar**).\n\nEl SD-JWT firmado llega después, en el webhook `credential.issued`.\n\nRate limit: 120 req/min por API key."
+            "description": "Crea una oferta OID4VCI pre-autorizada.\n\n`schema_id` es el slug del esquema (no su UUID); se usa siempre su última versión. `claims` se preasocian a la oferta y se copian en la credencial cuando el holder la canjea.\n\nLa respuesta trae `credential_id` (identificador estable de todo el ciclo de vida), `offer_uri` (para el QR), `expires_at` (24 h) y `credential` (vista previa **sin firmar**).\n\nEl SD-JWT firmado llega después, en el webhook `credential.issued`.\n\nRate limit: 120 req/min por IP de origen."
           }
         },
         {

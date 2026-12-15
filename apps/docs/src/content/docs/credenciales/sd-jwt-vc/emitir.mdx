@@ -228,6 +228,26 @@ motivo por el que no se aplicó el último. Una id inexistente, de otro workspac
 no es un UUID da `404 credential_not_found`. Todos los campos están en la
 [referencia de API](/api/get-credential/).
 
+El listado (`GET /api/v1/issuer/credentials`) responde `200 OK` con esos mismos objetos
+dentro de `credentials`, de la más nueva a la más vieja y sin paginación:
+
+```json
+{
+  "credentials": [
+    {
+      "id": "b662aaad-d940-48fb-be9e-7194c76210ff",
+      "holder_did": "did:sovra:0x90833e201da2dd3c146619217f18a85bbd12f274",
+      "status": "issued",
+      "pending_status": null,
+      "status_change_error": null,
+      "issued_at": "2026-08-26T04:41:32Z",
+      "expires_at": "2027-08-26T04:41:32Z",
+      "schema": { "id": "…", "schema_id": "licencia_de_conducir", "credential_type": "VerifiableCredential", "name": "Licencia de Conducir" }
+    }
+  ]
+}
+```
+
 </Details>
 
 ## Errores frecuentes

@@ -123,6 +123,32 @@ curl -s -X PUT "$BASE_URL/api/v1/issuer/schemas/licencia_de_conducir" \
 | **`base_version`** | La versión desde la que empezaste a editar. Si mientras tanto alguien publicó otra desde el dashboard, la llamada devuelve **`409 schema_revision_conflict`** en vez de pisarla: releé y rebasá tus cambios. |
 | **Lo que se hereda** | El diseño, el layout y el estado de registro de la versión anterior. |
 
+Responde `201 Created` con el mismo objeto que la creación, más `version`:
+
+```json
+{
+  "id": "7a4d1f0e-52b9-4c36-8f1a-9d3e6b2c4a71",
+  "schema_id": "licencia_de_conducir",
+  "credential_type": "DrivingLicence",
+  "name": "Licencia de Conducir",
+  "claims": [ "…la lista que mandaste…" ],
+  "validity_period": "10y",
+  "version": 2,
+  "kind": "credential",
+  "format": "vc+sd-jwt",
+  "registration_status": "registered",
+  "registration_error": null,
+  "doc_type": null,
+  "namespace": null
+}
+```
+
+| Respuesta | Causa |
+|---|---|
+| `404 schema_not_found` | No hay esquema con ese `schema_id`. |
+| `409 schema_revision_conflict` | Existe una versión más nueva que `base_version`. |
+| `422 validation_error` | Campo inválido. Un `base_version` que no sea un entero ≥ 1 llega como `{"base_version": ["must be a positive integer"]}`. |
+
 El `credential_type` es el `vct` que los verificadores reconocen; el docType de un mDoc lo declara cada consulta DCQL. Una revisión que los cambiara dejaría huérfanas a las credenciales que ya están en las wallets.
 
 En un mDoc, además, el conjunto de elementos `always shared` (`disclosable: false`) se congela dentro de cada credencial al emitirla: una revisión posterior no cambia qué debe divulgar una credencial ya emitida.
@@ -144,11 +170,43 @@ curl -s -X DELETE "$BASE_URL/api/v1/issuer/schemas/$SCHEMA_UUID" \
 
 Borra todas las versiones de forma atómica. Una oferta vencida de hace un año también cuenta como uso.
 
+Responde `204 No Content`, sin cuerpo. Si falla:
+
+| Respuesta | Causa |
+|---|---|
+| `404 schema_not_found` | Id inexistente, de otro workspace, o que no es un UUID (por ejemplo, si mandaste el `schema_id`). |
+| `409 schema_in_use` | Alguna versión tiene ofertas, credenciales o documentos emitidos. |
+
 </Details>
 
 ## El objeto Schema
 
 Los campos que más vas a usar de la respuesta son `schema_id`, `registration_status` y, para borrar, `id`. La lista completa está en la [referencia de API](/api/tags/esquemas/).
+
+Así llega en el listado (`GET /api/v1/issuer/schemas`), dentro de `schemas`:
+
+```json
+{
+  "id": "0b9f2a64-3c1e-4d8a-9f27-5e6a1c3d7b90",
+  "schema_id": "licencia_de_conducir",
+  "credential_type": "DrivingLicence",
+  "name": "Licencia de Conducir",
+  "claims": [
+    {"key": "full_name", "type": "string", "required": true, "disclosable": true, "label": "Nombre"}
+  ],
+  "validity_period": "1y",
+  "version": 1,
+  "kind": "credential",
+  "format": "vc+sd-jwt",
+  "registration_status": "registered",
+  "registration_error": null,
+  "doc_type": null,
+  "namespace": null,
+  "layout": null
+}
+```
+
+La respuesta de creación (`POST`) es igual pero **sin `version` ni `layout`**; la de revisión (`PUT`) trae `version` y no `layout`.
 
 <Details title="Todos los campos del objeto">
 
